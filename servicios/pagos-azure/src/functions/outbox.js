@@ -67,11 +67,11 @@ app.serviceBusTopic("puenteEventos", {
   },
 });
 
-// POST /api/admin/boletas/{boletaId}/reenviar  -> vuelve a poner en PENDIENTE los eventos
+// POST /api/operaciones/boletas/{boletaId}/reenviar  -> vuelve a poner en PENDIENTE los eventos
 // ya enviados de la boleta (mismo CloudEvent id). AWS debe ignorarlos por idempotencia.
 app.http("reenviarEventos", {
   methods: ["POST"],
-  route: "admin/boletas/{boletaId}/reenviar",
+  route: "operaciones/boletas/{boletaId}/reenviar",
   authLevel: "function",
   handler: async (req) => {
     const t = await tabla();

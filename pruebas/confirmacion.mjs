@@ -155,7 +155,7 @@ const pruebas = {
     if (!PAGOS_KEY) { console.log("  (omitida: falta PAGOS_KEY)"); return; }
     const id = await pruebas.feliz();
     const { datos: antes } = await api("GET", `/mesa/trazabilidad/${id}`);
-    const r = await fetch(`${PAGOS}/api/admin/boletas/${antes.resumen.boletaId}/reenviar?tipo=PagoConfirmado`, {
+    const r = await fetch(`${PAGOS}/api/operaciones/boletas/${antes.resumen.boletaId}/reenviar?tipo=PagoConfirmado`, {
       method: "POST", headers: { "x-functions-key": PAGOS_KEY },
     });
     afirmar(r.status === 202, `Azure vuelve a publicar el mismo CloudEvent (HTTP ${r.status})`);
