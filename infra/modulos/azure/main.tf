@@ -94,18 +94,32 @@ resource "azurerm_key_vault" "kv" {
   purge_protection_enabled   = false
   tags                       = local.tags
 
+  # Todas las políticas van EN LÍNEA. Mezclar access_policy en línea con recursos
+  # azurerm_key_vault_access_policy hace que cada apply borre las políticas sueltas
+  # (y el siguiente las vuelva a crear): las referencias a Key Vault de la Function App
+  # fallaban un despliegue sí y otro no ("Connection string should have an Endpoint key").
   access_policy {
     tenant_id          = data.azurerm_client_config.actual.tenant_id
     object_id          = data.azurerm_client_config.actual.object_id
     secret_permissions = ["Get", "List", "Set", "Delete", "Purge", "Recover"]
   }
+  # Identidad asignada por el usuario: resuelve las referencias a Key Vault en los 3 planes.
+  access_policy {
+    tenant_id          = azurerm_user_assigned_identity.pagos.tenant_id
+    object_id          = azurerm_user_assigned_identity.pagos.principal_id
+    secret_permissions = ["Get"]
+  }
 }
 
-resource "azurerm_key_vault_access_policy" "pagos" {
-  key_vault_id       = azurerm_key_vault.kv.id
-  tenant_id          = azurerm_user_assigned_identity.pagos.tenant_id
-  object_id          = azurerm_user_assigned_identity.pagos.principal_id
-  secret_permissions = ["Get"]
+# v4.1: las políticas sueltas pasan a estar en línea; se quitan del estado sin borrarlas
+# (el bloque en línea de azurerm_key_vault.kv deja solo las políticas declaradas).
+removed {
+  from = azurerm_key_vault_access_policy.pagos
+  lifecycle { destroy = false }
+}
+removed {
+  from = azurerm_key_vault_access_policy.flex
+  lifecycle { destroy = false }
 }
 
 resource "azurerm_key_vault_secret" "servicebus" {
@@ -215,7 +229,7 @@ resource "azurerm_linux_function_app" "pagos" {
   zip_deploy_file = var.zip_deploy ? data.archive_file.pagos.output_path : null
 
   tags       = local.tags
-  depends_on = [azurerm_key_vault_access_policy.pagos]
+  depends_on = [azurerm_key_vault.kv]
 }
 
 # ----------------------------------------------------------- Consumption Y1 Windows
@@ -248,7 +262,7 @@ resource "azurerm_windows_function_app" "pagos" {
 
   app_settings = local.ajustes_comunes
   tags         = local.tags
-  depends_on   = [azurerm_key_vault_access_policy.pagos]
+  depends_on   = [azurerm_key_vault.kv]
 }
 
 # -------------------------------------------------------------- Flex Consumption
@@ -276,7 +290,7 @@ resource "azurerm_function_app_flex_consumption" "pagos" {
   maximum_instance_count      = 40
   instance_memory_in_mb       = 2048
 
-  # Las referencias a Key Vault se resuelven con la identidad asignada por el sistema.
+  # Las referencias a Key Vault se resuelven con la identidad asignada por el usuario (terraform_data.kv_identidad_flex).
   identity {
     type         = "SystemAssigned, UserAssigned"
     identity_ids = [azurerm_user_assigned_identity.pagos.id]
@@ -332,12 +346,33 @@ resource "terraform_data" "cors_flex" {
   }
 }
 
-resource "azurerm_key_vault_access_policy" "flex" {
-  count              = local.es_flex ? 1 : 0
-  key_vault_id       = azurerm_key_vault.kv.id
-  tenant_id          = azurerm_function_app_flex_consumption.pagos[0].identity[0].tenant_id
-  object_id          = azurerm_function_app_flex_consumption.pagos[0].identity[0].principal_id
-  secret_permissions = ["Get"]
+# El recurso Flex de azurerm no tiene key_vault_reference_identity_id: se fija con la API de ARM
+# para que las referencias a Key Vault usen la identidad asignada por el usuario (política en línea).
+# El pipeline lo vuelve a aplicar antes de reiniciar la Function App (idempotente).
+resource "terraform_data" "kv_identidad_flex" {
+  count            = local.es_flex ? 1 : 0
+  triggers_replace = [azurerm_function_app_flex_consumption.pagos[0].id, azurerm_user_assigned_identity.pagos.id]
+
+  provisioner "local-exec" {
+    interpreter = ["bash", "-c"]
+    command     = <<-EOT
+      set -euo pipefail
+      for intento in 1 2 3 4 5; do
+        if az rest --method patch --url "https://management.azure.com$${SITIO}?api-version=2024-04-01" \
+             --headers "Content-Type=application/json" \
+             --body "{\"properties\":{\"keyVaultReferenceIdentity\":\"$${IDENTIDAD}\"}}" --output none; then
+          echo "Referencias a Key Vault con $${IDENTIDAD##*/}"; exit 0
+        fi
+        echo "Reintento $intento"; sleep 15
+      done
+      exit 1
+    EOT
+    environment = {
+      SITIO     = azurerm_function_app_flex_consumption.pagos[0].id
+      IDENTIDAD = azurerm_user_assigned_identity.pagos.id
+    }
+  }
+  depends_on = [azurerm_key_vault.kv]
 }
 
 # ----------------------------------------------------------------- Comunes

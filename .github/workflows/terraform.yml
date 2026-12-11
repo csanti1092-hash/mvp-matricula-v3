@@ -251,7 +251,22 @@ jobs:
       # (outboxRelay) a veces no arrancan: sin reinicio las boletas nunca llegan a AWS (VENCIDA).
       - name: Reiniciar la Function App (arranca los disparadores)
         if: steps.salidas.outputs.plan == 'flex'
-        run: az functionapp restart -g "${{ steps.salidas.outputs.rg }}" -n "${{ steps.salidas.outputs.app }}" && sleep 30
+        run: |
+          ID=$(az functionapp show -g "${{ steps.salidas.outputs.rg }}" -n "${{ steps.salidas.outputs.app }}" --query id -o tsv)
+          # Registra el temporizador y el disparador de Service Bus en el controlador de escalado de Flex
+          # Referencias a Key Vault con la identidad asignada por el usuario (la política está en línea en el Key Vault)
+          APP="${{ steps.salidas.outputs.app }}"
+          UAI=$(az identity show -g "${{ steps.salidas.outputs.rg }}" -n "id-pagos-${APP#func-pagos-}" --query id -o tsv)
+          az rest --method patch --url "https://management.azure.com${ID}?api-version=2024-04-01" \
+            --headers "Content-Type=application/json" --body "{\"properties\":{\"keyVaultReferenceIdentity\":\"$UAI\"}}" --output none
+          az rest --method post --url "https://management.azure.com${ID}/syncfunctiontriggers?api-version=2023-12-01" || true
+          az functionapp restart -g "${{ steps.salidas.outputs.rg }}" -n "${{ steps.salidas.outputs.app }}"
+          sleep 45
+          az rest --method get --url "https://management.azure.com${ID}/config/configreferences/appsettings?api-version=2024-04-01" \
+            --query "value[?properties.reference!=null].{ajuste:name, estado:properties.status}" -o table
+          MAL=$(az rest --method get --url "https://management.azure.com${ID}/config/configreferences/appsettings?api-version=2024-04-01" \
+            --query "length(value[?properties.reference!=null && properties.status!='Resolved'])" -o tsv)
+          [ "$MAL" = "0" ] || { echo "::error::Hay referencias a Key Vault sin resolver en la Function App"; exit 1; }
       - name: Esperar a que la función responda
         run: |
           for i in $(seq 1 36); do
