@@ -31,6 +31,8 @@ locals {
     traza_dlq     = "${local.p}-trazabilidad-dlq"
     eventos_dlq   = "${local.p}-eventos-dlq"
     proyector_dlq = "${local.p}-proyector-oferta-dlq"
+    bronze        = "${local.p}-bronze-archivo"
+    bronze_dlq    = "${local.p}-bronze-archivo-dlq"
   }
   url_cola = { for k, v in local.colas : k => "https://sqs.${local.region}.amazonaws.com/${local.cuenta}/${v}" }
   arn_cola = { for k, v in local.colas : k => "arn:aws:sqs:${local.region}:${local.cuenta}:${v}" }
@@ -68,6 +70,7 @@ locals {
     "mock-sistema-academico"      = { handler = "handlers/mocks.sistemaAcademico", permisos = ["mocks_rw"], dominio = "mocks" }
     "mock-lms"                    = { handler = "handlers/mocks.lms", permisos = ["mocks_rw"], dominio = "mocks" }
     "panel"                       = { handler = "handlers/panel.handler", timeout = 30, memoria = 512, permisos = ["traza_r", "vista_r", "saga_leer"], dominio = "operaciones" }
+    "archivador-bronze"           = { handler = "handlers/analitica.archivarBronze", timeout = 60, memoria = 256, permisos = ["bronze_escribir", "cola_bronze_consumir", "kms_cifrar"], dominio = "analitica" }
     "exportador-bigquery"         = { handler = "handlers/analitica.handler", timeout = 300, memoria = 512, permisos = ["bronze_leer", "kms_descifrar", "checkpoint"], dominio = "analitica" }
   }
   funciones = { for k, v in local.funciones_def : k => merge(local.fn_defecto, v) }
@@ -100,6 +103,9 @@ locals {
     metricas            = { acciones = ["cloudwatch:PutMetricData"], recursos = ["*"] }
     bronze_leer         = { acciones = ["s3:ListBucket", "s3:GetObject"], recursos = ["arn:aws:s3:::${local.p}-bronze-${local.cuenta}", "arn:aws:s3:::${local.p}-bronze-${local.cuenta}/*"] }
     kms_descifrar       = { acciones = ["kms:Decrypt"], recursos = ["*"] }
+    bronze_escribir     = { acciones = ["s3:PutObject"], recursos = ["arn:aws:s3:::${local.p}-bronze-${local.cuenta}/eventos/*"] }
+    kms_cifrar          = { acciones = ["kms:GenerateDataKey", "kms:Decrypt"], recursos = ["*"] }
+    cola_bronze_consumir = { acciones = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes"], recursos = [local.arn_cola.bronze] }
     checkpoint          = { acciones = ["dynamodb:GetItem", "dynamodb:PutItem"], recursos = [local.arn_tabla.idempotencia] }
   }
 

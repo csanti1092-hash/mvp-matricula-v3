@@ -1,11 +1,11 @@
 // Exportador S3 -> BigQuery con Workload Identity Federation (sin llaves).
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { gzipSync } from "node:zlib";
+import { gzipSync, gunzipSync } from "node:zlib";
 import { createHash, createHmac } from "node:crypto";
 import { SignatureV4 } from "@smithy/signature-v4";
 import { mockClient } from "aws-sdk-client-mock";
-import { S3Client, ListObjectsV2Command, GetObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, ListObjectsV2Command, GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { DynamoDBDocumentClient, GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 
 Object.assign(process.env, {
@@ -16,7 +16,7 @@ Object.assign(process.env, {
 });
 
 const { firmarSigV4, tokenSujetoAws } = await import("../src/lib/gcp.mjs");
-const { aFila, exportar } = await import("../src/handlers/analitica.mjs");
+const { aFila, exportar, archivarBronze, aRegistroBronze } = await import("../src/handlers/analitica.mjs");
 
 // Adaptador SHA-256 / HMAC para el firmador oficial (interfaz Checksum de Smithy).
 class Sha256 {
@@ -51,7 +51,7 @@ test("El token del sujeto tiene el formato que espera Google STS", () => {
   assert.match(t.headers.find((h) => h.key === "Authorization").value, /SignedHeaders=host;x-amz-date;x-amz-security-token;x-goog-cloud-target-resource/);
 });
 
-test("aFila convierte el registro de Firehose al esquema de bronze (data como texto JSON)", () => {
+test("aFila convierte el registro bronze al esquema de bronze (data como texto JSON)", () => {
   const f = aFila(JSON.stringify({ id: "e1", tipo: "PagoConfirmado", fuente: "nexo.pagos", tiempo: "2026-12-08T21:00:00Z", correlationid: "c1", data: { monto: 840 } }));
   assert.equal(f.insertId, "e1");
   assert.equal(f.json.data, '{"monto":840}');
@@ -84,4 +84,36 @@ test("exportar: intercambia token sin llaves, inserta en BigQuery y avanza el ch
   assert.equal(bq.op.headers.authorization, "Bearer sa-token");
   assert.equal(JSON.parse(bq.op.body).rows.length, 3);
   assert.equal(ddb.commandCalls(PutCommand).at(-1).args[0].input.Item.hasta, ahora.getTime());
+});
+
+// v4.1: archivador bronze (reemplaza a Data Firehose).
+const eventoBus = (id, tiempo, tipo = "PagoConfirmado") => ({
+  messageId: `m-${id}`,
+  body: JSON.stringify({ id: `eb-${id}`, "detail-type": tipo, source: "nexo.pagos", time: tiempo,
+    detail: { id, time: tiempo, correlationid: "c1", data: { monto: 840 } } }),
+});
+
+test("aRegistroBronze deja el mismo registro plano que el transformador de Firehose", () => {
+  const r = aRegistroBronze(JSON.parse(eventoBus("e1", "2026-12-08T21:00:00Z").body));
+  assert.deepEqual(r, { id: "e1", tipo: "PagoConfirmado", fuente: "nexo.pagos", tiempo: "2026-12-08T21:00:00Z", correlationid: "c1", data: { monto: 840 } });
+});
+
+test("archivarBronze escribe un gzip por día con un JSON por línea que el exportador puede leer", async () => {
+  s3.reset();
+  s3.on(PutObjectCommand).resolves({});
+  const r = await archivarBronze({ Records: [eventoBus("e1", "2026-12-08T21:00:00Z"), eventoBus("e2", "2026-12-08T22:00:00Z"), eventoBus("e3", "2026-12-09T01:00:00Z")] });
+  assert.deepEqual(r.batchItemFailures, []);
+  const puts = s3.commandCalls(PutObjectCommand).map((c) => c.args[0].input);
+  assert.equal(puts.length, 2);
+  const del8 = puts.find((p) => p.Key.startsWith("eventos/anio=2026/mes=12/dia=08/"));
+  const lineas = gunzipSync(del8.Body).toString().trim().split("\n");
+  assert.equal(lineas.length, 2);
+  assert.equal(aFila(lineas[0]).insertId, "e1");
+});
+
+test("archivarBronze devuelve a la cola solo los mensajes del día que no se pudo escribir", async () => {
+  s3.reset();
+  s3.on(PutObjectCommand).callsFake((i) => { if (i.Key.includes("dia=09")) throw new Error("S3 caído"); return {}; });
+  const r = await archivarBronze({ Records: [eventoBus("e1", "2026-12-08T21:00:00Z"), eventoBus("e3", "2026-12-09T01:00:00Z"), { messageId: "malo", body: "no-json" }] });
+  assert.deepEqual(r.batchItemFailures, [{ itemIdentifier: "m-e3" }]);
 });

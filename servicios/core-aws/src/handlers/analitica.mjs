@@ -1,10 +1,14 @@
-// Exportador por lotes S3 bronze -> BigQuery bronze (ADR D13, batch programado).
+// Capa bronze (ADR D13):
+// - archivarBronze: cola SQS con los eventos del bus -> S3 (gzip, un JSON por línea). Reemplaza a
+//   Data Firehose en la v4.1, porque el plan gratuito de AWS no lo incluye; deja el mismo formato.
+// - handler (exportador): S3 bronze -> BigQuery bronze, por lotes programados.
 // Reemplaza a BigQuery Data Transfer Service desde S3, que necesita llaves de un usuario IAM
 // (AWS Academy no permite crearlos). Se ejecuta cada hora con EventBridge Scheduler y también
 // a pedido con POST /admin/analitica/exportar (para la demo).
 // Entrega "al menos una vez": la vista silver deduplica por id del CloudEvent.
-import { gunzipSync } from "node:zlib";
-import { ListObjectsV2Command, GetObjectCommand } from "@aws-sdk/client-s3";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { randomUUID } from "node:crypto";
+import { ListObjectsV2Command, GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { s3, ddb, env } from "../lib/aws.mjs";
 import { tokenGcp, insertarBigQuery } from "../lib/gcp.mjs";
@@ -12,14 +16,14 @@ import { log, respuesta } from "../lib/util.mjs";
 import { exigirGrupo } from "../lib/auth.mjs";
 
 const CLAVE_CHECKPOINT = "exportador-bigquery#checkpoint";
-const SOLAPE_MS = 10 * 60 * 1000;   // vuelve a mirar 10 min hacia atrás: Firehose puede entregar tarde
+const SOLAPE_MS = 10 * 60 * 1000;   // vuelve a mirar 10 min hacia atrás: el archivador puede escribir tarde
 const MAX_OBJETOS = Number(process.env.EXPORTADOR_MAX_OBJETOS || 200);
 const LOTE = 500;
 const DIAS_INICIALES = Number(process.env.EXPORTADOR_DIAS_INICIALES || 7); // primera ejecución sin checkpoint
 
 const prefijoDia = (d) => `eventos/anio=${d.getUTCFullYear()}/mes=${String(d.getUTCMonth() + 1).padStart(2, "0")}/dia=${String(d.getUTCDate()).padStart(2, "0")}/`;
 
-/** Convierte un registro de Firehose (JSON por línea) en una fila de BigQuery. */
+/** Convierte un registro bronze (JSON por línea) en una fila de BigQuery. */
 export function aFila(linea) {
   const e = JSON.parse(linea);
   return {
@@ -30,6 +34,47 @@ export function aFila(linea) {
     },
   };
 }
+
+/** Evento de EventBridge (CloudEvent en detail) -> registro bronze plano, nombres válidos para BigQuery. */
+export function aRegistroBronze(ev) {
+  const d = ev.detail || {};
+  return { id: d.id ?? ev.id, tipo: ev["detail-type"], fuente: ev.source, tiempo: d.time ?? ev.time, correlationid: d.correlationid ?? null, data: d.data ?? null };
+}
+
+/**
+ * SQS (lote de hasta 100 eventos o 60 s) -> un objeto gzip por día en eventos/anio=/mes=/dia=/.
+ * Si falla la escritura de un día, solo esos mensajes vuelven a la cola (ReportBatchItemFailures).
+ */
+export const archivarBronze = async (evento) => {
+  const porDia = new Map();
+  const fallidos = [];
+  for (const r of evento.Records || []) {
+    try {
+      const reg = aRegistroBronze(JSON.parse(r.body));
+      const dia = prefijoDia(new Date(Date.parse(reg.tiempo) || Date.now()));
+      if (!porDia.has(dia)) porDia.set(dia, { lineas: [], ids: [] });
+      porDia.get(dia).lineas.push(JSON.stringify(reg));
+      porDia.get(dia).ids.push(r.messageId);
+    } catch (e) {
+      // Mensaje que no es un evento válido: se registra y se descarta (reintentarlo no lo arregla).
+      log("WARN", "Mensaje bronze inválido descartado", { messageId: r.messageId, error: e.message });
+    }
+  }
+  for (const [dia, { lineas, ids }] of porDia) {
+    const Key = `${dia}${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID()}.json.gz`;
+    try {
+      await s3.send(new PutObjectCommand({
+        Bucket: env.bucketBronze, Key, Body: gzipSync(Buffer.from(`${lineas.join("\n")}\n`)),
+        ContentType: "application/x-ndjson", ContentEncoding: "gzip",
+      }));
+    } catch (e) {
+      log("ERROR", "No se pudo escribir el lote bronze", { Key, error: e.message });
+      fallidos.push(...ids);
+    }
+  }
+  log("INFO", "Lote bronze archivado", { eventos: (evento.Records || []).length, objetos: porDia.size, fallidos: fallidos.length });
+  return { batchItemFailures: fallidos.map((itemIdentifier) => ({ itemIdentifier })) };
+};
 
 async function listarPendientes(desde) {
   const dias = [];

@@ -1,5 +1,12 @@
 # Cambios
 
+## v4.1 · 2026-12-11 · sin Data Firehose (plan gratuito de AWS)
+
+- La cuenta clásica con **plan gratuito** no incluye Data Firehose (`SubscriptionRequiredException`). La capa bronze ahora usa una regla del bus → cola SQS `<prefijo>-bronze-archivo` (lotes de hasta 100 eventos o 60 s, con DLQ) → Lambda `archivador-bronze`, que escribe un objeto gzip con un JSON por línea en `eventos/anio=/mes=/dia=/`.
+- Mismo formato y mismas carpetas que Firehose: el exportador a BigQuery y las vistas silver/gold no cambian.
+- Se eliminan el delivery stream y los roles `<prefijo>-firehose-bronze` y `<prefijo>-eventbridge-firehose`; la nueva función tiene su rol `<prefijo>-fn-archivador-bronze` (solo `s3:PutObject` en `eventos/*`, la cola y KMS).
+- 3 pruebas unitarias nuevas del archivador.
+
 ## v4 · 2026-12-11 · carrito, login y horario
 
 - **Varios cursos, una sola boleta.** `POST /movil/matriculas` acepta `secciones` (hasta 6); una SAGA por solicitud reserva un cupo por sección y Azure emite una boleta con el detalle de los cursos. `seccionId` (formato v3) sigue funcionando.

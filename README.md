@@ -1,14 +1,14 @@
-# MVP v4 · Plataforma de Matrícula Digital (Alternativa A)
+# MVP v4.1 · Plataforma de Matrícula Digital (Alternativa A)
 
 Universidad Nexo Global · Grupo 5 · Curso Arquitectura Multinube (UTEC)
 
-> **Versión 4 (2026-12-11), cuenta de AWS propia.** Login por alumno con Amazon Cognito, carrito con varios cursos y una sola boleta (matrícula parcial), horario semanal con detección de cruces, consola por roles, pasarela de pago realista, panel de la SAGA y métricas. Implementación paso a paso en [`docs/runbook-v3.md`](docs/runbook-v3.md); cambios en [`CHANGELOG.md`](CHANGELOG.md).
+> **Versión 4.1 (2026-12-11), cuenta de AWS clásica en plan gratuito (sin Data Firehose).** Login por alumno con Amazon Cognito, carrito con varios cursos y una sola boleta (matrícula parcial), horario semanal con detección de cruces, consola por roles, pasarela de pago realista, panel de la SAGA y métricas. Implementación paso a paso en [`docs/runbook-v3.md`](docs/runbook-v3.md); cambios en [`CHANGELOG.md`](CHANGELOG.md).
 
 MVP desplegable de la **Alternativa A** del TO BE (puntaje 4.15 frente a 3.40): microservicios serverless con el core de matrícula en **AWS**, el dominio Pagos en **Azure** y la analítica en **GCP**. Implementa el flujo de punta a punta **reserva → pago → matrícula → alta en el LMS** con el Sistema Académico, la pasarela bancaria y el LMS reemplazados por APIs mock (SU3, SU5).
 
 | Nube | Qué corre | Servicios |
 | --- | --- | --- |
-| AWS (core) | APIs de Canal, Oferta y Cupos (CQRS), Reservas, SAGA, Matrícula, Adaptador del Sistema Académico, Integración LMS, Trazabilidad, consola web, exportador a BigQuery | API Gateway, Lambda Node.js 22, Step Functions, DynamoDB, EventBridge, SQS FIFO + DLQ, Data Firehose, S3, Secrets Manager, CloudWatch (Schema Registry, CloudFront y X-Ray opcionales) |
+| AWS (core) | APIs de Canal, Oferta y Cupos (CQRS), Reservas, SAGA, Matrícula, Adaptador del Sistema Académico, Integración LMS, Trazabilidad, consola web, exportador a BigQuery | API Gateway, Lambda Node.js 22, Step Functions, DynamoDB, EventBridge, SQS FIFO + DLQ, S3, Cognito, Secrets Manager, CloudWatch (Schema Registry, CloudFront y X-Ray opcionales) |
 | Azure (Pagos) | Pagos Digitales (boletas, pasarela simulada, devoluciones), Outbox, Puente de Eventos hacia AWS | Azure Functions (Flex Consumption por defecto, Node.js 22), Table Storage, Service Bus (tópico `pagos`), Key Vault, identidad administrada, Application Insights |
 | GCP (analítica) | Capas bronze, silver y gold; conciliación diaria; embudo de campaña | BigQuery (carga por lotes desde AWS con Workload Identity Federation, sin llaves), consulta programada |
 
@@ -25,7 +25,7 @@ App Móvil ─HTTPS─> API de Canal Móvil ─> iniciar-matricula ─> Step Fun
   RegistrarMatricula ──> Adaptador (timeout 3 s, circuit breaker) ──> Sistema Académico (mock)
   PublicarMatriculaConfirmada ──> EventBridge ──> SQS FIFO (grupo = estudiante) ──> ConsumidorLMS ──> LMS (mock)
   Compensaciones: LiberarCupo · SolicitarDevolucion
-Todos los eventos ──> Trazabilidad (DynamoDB) y ──> Firehose ──> S3 bronze ──> BigQuery (bronze/silver/gold)
+Todos los eventos ──> Trazabilidad (DynamoDB) y ──> SQS ──> Lambda archivador ──> S3 bronze ──> BigQuery (bronze/silver/gold)
 ```
 
 ## Estructura
@@ -117,7 +117,7 @@ Pruebas sin nube (también corren en `ci.yml`): `cd servicios/core-aws && npm ci
 
 ## Analítica en BigQuery
 
-Los eventos de ambas nubes llegan a S3 (bronze) por Data Firehose. Cada hora, la Lambda `exportador-bigquery` los carga en `<prefijo>_bronze.eventos_raw`; para la demo también se ejecuta a pedido con `POST /admin/analitica/exportar` o con la prueba `analitica`.
+Los eventos de ambas nubes llegan a S3 (bronze) por una cola SQS y la Lambda `archivador-bronze` (v4.1: sin Data Firehose, que el plan gratuito de AWS no incluye). Cada hora, la Lambda `exportador-bigquery` los carga en `<prefijo>_bronze.eventos_raw`; para la demo también se ejecuta a pedido con `POST /admin/analitica/exportar` o con la prueba `analitica`.
 
 El exportador no usa llaves. Firma `sts:GetCallerIdentity` con las credenciales temporales de LabRole, Google STS la valida contra AWS, entrega un token federado y con él suplanta la cuenta `exp-matcsant92`, que solo puede escribir en el dataset bronze. En una cuenta que permita usuarios IAM, `habilitar_transfer_s3 = true` vuelve a BigQuery Data Transfer Service. Vistas disponibles:
 
@@ -145,7 +145,7 @@ El MVP respeta las 14 decisiones del ADR; estas simplificaciones reducen costo y
 | Deuda consultada al Módulo Financiero (Azure) | La deuda viene en la respuesta del Sistema Académico mock | Un mock menos |
 | Pagos en App Service .NET + Azure SQL | Azure Functions Node.js + Table Storage | Mismo patrón Outbox (transacción por partición) y costo casi cero |
 | Powertools for AWS Lambda (idempotencia) | Idempotencia con escritura condicional en DynamoDB | Mismo patrón sin dependencias npm |
-| Firehose a Parquet + Glue Data Catalog; exportación de Azure a Blob | Firehose a JSON por línea (gzip); los eventos de Azure llegan a bronze a través del Puente | BigQuery lee JSON directamente |
+| Firehose a Parquet + Glue Data Catalog; exportación de Azure a Blob | SQS + Lambda `archivador-bronze` a JSON por línea (gzip); los eventos de Azure llegan a bronze a través del Puente | BigQuery lee JSON directamente; el plan gratuito de AWS no incluye Firehose |
 | Notificaciones por correo y push | Registro en CloudWatch Logs | Fuera del flujo crítico |
 | Looker Studio con envío programado | Vistas gold listas para conectar | Looker Studio no tiene proveedor de Terraform |
 

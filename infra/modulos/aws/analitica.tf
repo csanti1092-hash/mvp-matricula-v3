@@ -1,5 +1,5 @@
-# Capa bronze en AWS (D13): todos los eventos del bus -> Data Firehose -> S3 (JSON por línea, gzip).
-# BigQuery Data Transfer Service los carga por lotes programados en GCP.
+# Capa bronze en AWS (D13): todos los eventos del bus -> SQS -> Lambda archivador-bronze -> S3
+# (JSON por línea, gzip). El exportador por lotes (Lambda) los carga cada hora en BigQuery (GCP).
 
 # Creado con la AWS CLI (Learner Lab niega s3:GetBucketObjectLockConfiguration; ver modulos/bucket_s3_cli).
 module "bucket_bronze" {
@@ -40,80 +40,48 @@ resource "aws_s3_bucket_lifecycle_configuration" "bronze" {
   }
 }
 
-data "aws_iam_policy_document" "firehose_confianza" {
-  statement {
-    actions = ["sts:AssumeRole"]
-    principals {
-      type        = "Service"
-      identifiers = ["firehose.amazonaws.com"]
-    }
-  }
+# v4.1: sin Data Firehose (el plan gratuito de AWS no lo incluye).
+# Regla del bus -> cola SQS (acumula hasta 60 s o 100 eventos) -> Lambda archivador-bronze, que escribe
+# un objeto gzip con un JSON por línea en eventos/anio=/mes=/dia=/: el mismo formato y las mismas
+# carpetas que dejaba Firehose, así que el exportador a BigQuery no cambia.
+resource "aws_sqs_queue" "bronze_dlq" {
+  name                      = local.colas.bronze_dlq
+  message_retention_seconds = 1209600
+  sqs_managed_sse_enabled   = true
+  tags                      = { Dominio = "analitica", Capa = "bronze" }
 }
 
-resource "aws_iam_role" "firehose" {
-  count              = local.crear_roles ? 1 : 0
-  name               = "${local.p}-firehose-bronze"
-  assume_role_policy = data.aws_iam_policy_document.firehose_confianza.json
-}
-
-resource "aws_iam_role_policy" "firehose" {
-  count = local.crear_roles ? 1 : 0
-  name  = "escribir-bronze"
-  role  = aws_iam_role.firehose[0].id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect   = "Allow"
-        Action   = ["s3:AbortMultipartUpload", "s3:GetBucketLocation", "s3:GetObject", "s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:PutObject"]
-        Resource = [module.bucket_bronze.arn, "${module.bucket_bronze.arn}/*"]
-      },
-      { Effect = "Allow", Action = ["kms:GenerateDataKey", "kms:Decrypt"], Resource = "*" }
-    ]
+resource "aws_sqs_queue" "bronze" {
+  name                       = local.colas.bronze
+  visibility_timeout_seconds = 420 # 6 veces el timeout de la Lambda (60 s) + la ventana de 60 s
+  message_retention_seconds  = 345600
+  sqs_managed_sse_enabled    = true
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.bronze_dlq.arn
+    maxReceiveCount     = 5
   })
+  tags = { Dominio = "analitica", Capa = "bronze" }
 }
 
-resource "aws_kinesis_firehose_delivery_stream" "bronze" {
-  name        = "${local.p}-eventos-bronze"
-  destination = "extended_s3"
-
-  extended_s3_configuration {
-    role_arn            = local.crear_roles ? aws_iam_role.firehose[0].arn : var.rol_existente_arn
-    bucket_arn          = module.bucket_bronze.arn
-    prefix              = "eventos/anio=!{timestamp:yyyy}/mes=!{timestamp:MM}/dia=!{timestamp:dd}/"
-    error_output_prefix = "errores/!{firehose:error-output-type}/anio=!{timestamp:yyyy}/mes=!{timestamp:MM}/dia=!{timestamp:dd}/"
-    buffering_size      = 1
-    buffering_interval  = 60
-    compression_format  = "GZIP"
-  }
-  tags       = { Dominio = "analitica", Capa = "bronze" }
-  depends_on = [aws_iam_role_policy.firehose]
-}
-
-data "aws_iam_policy_document" "eventbridge_confianza" {
+data "aws_iam_policy_document" "cola_bronze_desde_eventbridge" {
   statement {
-    actions = ["sts:AssumeRole"]
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.bronze.arn]
     principals {
       type        = "Service"
       identifiers = ["events.amazonaws.com"]
     }
+    condition {
+      test     = "ArnEquals"
+      variable = "aws:SourceArn"
+      values   = [aws_cloudwatch_event_rule.bronze.arn]
+    }
   }
 }
 
-resource "aws_iam_role" "eventbridge_firehose" {
-  count              = local.crear_roles ? 1 : 0
-  name               = "${local.p}-eventbridge-firehose"
-  assume_role_policy = data.aws_iam_policy_document.eventbridge_confianza.json
-}
-
-resource "aws_iam_role_policy" "eventbridge_firehose" {
-  count = local.crear_roles ? 1 : 0
-  name  = "enviar-a-firehose"
-  role  = aws_iam_role.eventbridge_firehose[0].id
-  policy = jsonencode({
-    Version   = "2012-10-17"
-    Statement = [{ Effect = "Allow", Action = ["firehose:PutRecord", "firehose:PutRecordBatch"], Resource = aws_kinesis_firehose_delivery_stream.bronze.arn }]
-  })
+resource "aws_sqs_queue_policy" "bronze" {
+  queue_url = aws_sqs_queue.bronze.id
+  policy    = data.aws_iam_policy_document.cola_bronze_desde_eventbridge.json
 }
 
 resource "aws_cloudwatch_event_rule" "bronze" {
@@ -122,29 +90,22 @@ resource "aws_cloudwatch_event_rule" "bronze" {
   event_pattern  = jsonencode({ source = [{ prefix = "nexo." }] })
 }
 
-# El transformador deja un JSON plano por línea, con nombres válidos para BigQuery.
 resource "aws_cloudwatch_event_target" "bronze" {
   rule           = aws_cloudwatch_event_rule.bronze.name
   event_bus_name = aws_cloudwatch_event_bus.matricula.name
-  arn            = aws_kinesis_firehose_delivery_stream.bronze.arn
-  role_arn       = local.crear_roles ? aws_iam_role.eventbridge_firehose[0].arn : var.rol_existente_arn
-
-  input_transformer {
-    input_paths = {
-      id     = "$.detail.id"
-      tipo   = "$.detail-type"
-      fuente = "$.source"
-      tiempo = "$.detail.time"
-      corr   = "$.detail.correlationid"
-      data   = "$.detail.data"
-    }
-    input_template = <<-EOT
-      {"id": "<id>", "tipo": "<tipo>", "fuente": "<fuente>", "tiempo": "<tiempo>", "correlationid": "<corr>", "data": <data>}
-    EOT
-  }
+  arn            = aws_sqs_queue.bronze.arn
   dead_letter_config {
     arn = aws_sqs_queue.eventos_dlq.arn
   }
+}
+
+resource "aws_lambda_event_source_mapping" "archivador_bronze" {
+  event_source_arn                   = aws_sqs_queue.bronze.arn
+  function_name                      = aws_lambda_function.fn["archivador-bronze"].arn
+  batch_size                         = 100
+  maximum_batching_window_in_seconds = 60
+  function_response_types            = ["ReportBatchItemFailures"]
+  depends_on                         = [aws_sqs_queue_policy.bronze]
 }
 
 # Usuario de solo lectura del bucket bronze para BigQuery Data Transfer Service (GCP).

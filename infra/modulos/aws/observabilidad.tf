@@ -26,6 +26,10 @@ locals {
       descripcion = "Eventos que no pudieron entregarse a su consumidor"
       namespace   = "AWS/SQS", metrica = "ApproximateNumberOfMessagesVisible", estadistica = "Maximum", umbral = 0, dimensiones = { QueueName = local.colas.eventos_dlq }
     }
+    "dlq-bronze" = {
+      descripcion = "Eventos que el archivador bronze no pudo escribir en S3 (analítica)"
+      namespace   = "AWS/SQS", metrica = "ApproximateNumberOfMessagesVisible", estadistica = "Maximum", umbral = 0, dimensiones = { QueueName = local.colas.bronze_dlq }
+    }
     "circuito-sistema-academico" = {
       descripcion = "El circuit breaker del Sistema Académico está abierto (I5-RNF2)"
       namespace   = local.ns, metrica = "CircuitoAbierto", estadistica = "Maximum", umbral = 0, dimensiones = { Dependencia = "sistema-academico" }

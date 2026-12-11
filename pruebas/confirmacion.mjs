@@ -229,7 +229,7 @@ const pruebas = {
   async analitica() {
     console.log("\n▶ Eventos de ambas nubes -> S3 bronze -> BigQuery (exportador con Workload Identity Federation, D13)");
     await pruebas.feliz();
-    console.log("  … esperando 90 s a que Data Firehose entregue el lote a S3");
+    console.log("  … esperando 90 s a que el archivador bronze (SQS + Lambda) escriba el lote en S3");
     await dormir(90000);
     const r = await api("POST", "/admin/analitica/exportar");
     afirmar(r.status === 200, `POST /admin/analitica/exportar → ${r.status} ${r.datos.mensaje ?? r.datos.message ?? ""}`);
