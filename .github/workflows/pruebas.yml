@@ -65,6 +65,7 @@ jobs:
           echo "AWS_REGION=${{ vars.AWS_REGION }}" >> "$GITHUB_ENV"
       - name: Prueba ${{ inputs.prueba }}
         if: inputs.prueba != 'carga-k6'
+        shell: bash   # -eo pipefail: si una verificación falla, el paso falla aunque se use tee
         run: node pruebas/confirmacion.mjs "${{ inputs.prueba }}" | tee resultado.txt
       - uses: grafana/setup-k6-action@v1
         if: inputs.prueba == 'carga-k6'
@@ -79,6 +80,6 @@ jobs:
         run: |
           {
             echo "## Prueba: ${{ inputs.prueba }}"
-            [ -f resultado.txt ] && { echo '```'; sed 's/\x1b\[[0-9;]*m//g' resultado.txt; echo '```'; }
-            [ -f k6.json ] && jq -r '"p95: \(.metrics.http_req_duration["p(95)"]) ms · error: \(.metrics.http_req_failed.value * 100) %"' k6.json
+            if [ -f resultado.txt ]; then echo '```'; sed 's/\x1b\[[0-9;]*m//g' resultado.txt; echo '```'; fi
+            if [ -f k6.json ]; then jq -r '"p95: \(.metrics.http_req_duration["p(95)"]) ms · error: \(.metrics.http_req_failed.value * 100) %"' k6.json; fi
           } >> "$GITHUB_STEP_SUMMARY"
