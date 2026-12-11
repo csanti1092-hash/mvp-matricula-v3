@@ -1,0 +1,28 @@
+# cp terraform.tfvars.example terraform.tfvars
+# Valores para la v3 con CUENTA DE AWS PROPIA (administrador), Azure UTEC y GCP utec-posgrado-01.
+
+estudiante    = "csant"
+estudiante_id = "93" # prefijo mat-csant93: evita choques con los recursos y pools borrados del prefijo 92
+
+github_repo = "<tu-usuario>/mvp-matricula-v3"
+# Sujeto OIDC de GitHub con IDs inmutables (se calcula con gh, ver runbook):
+#   echo "repo:<usuario>@$(gh api users/<usuario> --jq .id)/mvp-matricula-v3@$(gh api repos/<usuario>/mvp-matricula-v3 --jq .id)"
+# github_sujeto_repo = "repo:<usuario>@<id-usuario>/mvp-matricula-v3@<id-repo>"
+
+# AWS (cuenta propia): el pipeline entra por OIDC con el rol <prefijo>-github-actions (sin llaves).
+crear_oidc_aws     = true
+aws_oidc_ya_existe = false # true si la cuenta ya tiene el proveedor token.actions.githubusercontent.com
+aws_rol_lambda     = ""    # vacío = mat-csant93-fn-exportador-bigquery (rol que crea Terraform)
+aws_region         = "us-east-1"
+
+# Azure: el tenant de UTEC no permite registrar aplicaciones; identidad administrada en el RG.
+crear_identidad_azure = true
+azure_tipo_identidad  = "identidad-administrada"
+asignar_rol_azure     = true
+azure_resource_group  = "rg-prg-arq-multinube"
+azure_subscription_id = "dae9efe2-426a-42a6-bc31-f93b033c296f"
+
+# GCP: Workload Identity Federation para GitHub y para la Lambda exportadora.
+crear_wif_gcp     = true
+crear_wif_aws_gcp = true
+gcp_project       = "utec-posgrado-01"

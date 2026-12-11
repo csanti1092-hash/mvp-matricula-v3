@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Matrícula Digital · Universidad Nexo Global</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="config.js"></script>
+</head>
+<body>
+  <div id="demo-banda" class="demo-banda oculto">Modo demostración sin nube: los datos son simulados en el navegador</div>
+  <header class="barra">
+    <div class="logo" id="ir-inicio" title="Cambiar de rol">
+      <div class="logo-marca">NG</div>
+      <div><strong>Universidad Nexo Global</strong><span>Matrícula Digital · Campaña 2027-1</span></div>
+    </div>
+    <div class="espacio"></div>
+    <div class="nubes">
+      <span class="chip">AWS · core</span>
+      <span class="chip">Azure · pagos</span>
+      <span class="chip">GCP · analítica</span>
+    </div>
+    <div class="rol-actual oculto" id="rol-actual">
+      <span id="rol-nombre"></span>
+      <button id="btn-salir">Cambiar de rol</button>
+    </div>
+    <div class="rol-actual oculto" id="usuario-actual">
+      <span id="usuario-nombre"></span>
+      <button id="btn-cerrar">Cerrar sesión</button>
+    </div>
+  </header>
+
+  <main id="app"></main>
+
+  <footer>MVP v4 · Grupo 5 · Arquitectura Multinube · Alternativa A · SAGA, CQRS, idempotencia, Outbox, circuit breaker, retry + DLQ, login con Cognito</footer>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
