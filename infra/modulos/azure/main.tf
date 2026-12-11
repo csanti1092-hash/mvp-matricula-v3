@@ -310,7 +310,7 @@ resource "azurerm_function_app_flex_consumption" "pagos" {
   tags = local.tags
 
   lifecycle {
-    ignore_changes = [site_config[0].cors]
+    ignore_changes = [site_config[0].cors, app_settings["AzureWebJobsStorage"]]
   }
 }
 
