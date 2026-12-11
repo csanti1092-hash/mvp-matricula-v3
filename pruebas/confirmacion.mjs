@@ -96,7 +96,7 @@ const pruebas = {
     afirmar(!!conBoleta.boletaId && Number(conBoleta.monto) === 840 + 570, `Boleta única en Azure: ${conBoleta.boletaId} por S/ ${conBoleta.monto}`);
     const p = await pagar(conBoleta.boletaId);
     afirmar(p.status === 201, `Pasarela confirma el pago ${p.datos.pagoId}`);
-    const fin = await esperar(ini.datos.correlationId, (d) => d.estado === "COMPLETADA", 180);
+    const fin = await esperar(ini.datos.correlationId, (d) => d.estado === "COMPLETADA" && d.matriculas?.length === 2, 180);
     const min = ((Date.now() - t0) / 60000).toFixed(2);
     afirmar(fin.estado === "COMPLETADA", `Estado final ${fin.estado} en ${min} min`);
     afirmar(fin.matriculas?.length === 2, `Matrículas registradas: ${fin.matriculas?.map((m) => m.seccionId).join(", ")}`);
