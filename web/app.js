@@ -23,11 +23,25 @@ const USUARIOS_PRUEBA = [
 
 let desmontar = null;
 
-const puedeEntrar = (clave) => !LOGIN || sesion()?.grupos?.includes("operaciones") || sesion()?.grupos?.includes(ROLES[clave].grupo);
-/** Pantalla inicial según el rol: un alumno va directo a su App; Mesa de Ayuda, a su consola. */
+// Con login, cada rol entra directo a su pantalla y no ve el selector de roles.
+// Operaciones TI supervisa: entra a Operaciones y a Mesa de Ayuda, pero no matricula
+// (la matrícula la hace cada alumno con su propia cuenta).
+const ACCESO = { estudiantes: ["estudiante"], operaciones: ["operaciones", "mesa"], "mesa-ayuda": ["mesa"] };
+const permitidas = () => (!LOGIN ? Object.keys(ROLES) : [...new Set((sesion()?.grupos ?? []).flatMap((g) => ACCESO[g] ?? []))]);
+const puedeEntrar = (clave) => permitidas().includes(clave);
+/** Pantalla inicial según el rol: Operaciones TI -> Operaciones; Mesa de Ayuda -> su consola; alumno -> su App. */
 function rolInicial() {
-  if (!LOGIN || sesion()?.grupos?.includes("operaciones")) return "";
-  return Object.keys(ROLES).find(puedeEntrar) || "";
+  if (!LOGIN) return "";
+  const p = permitidas();
+  return ["operaciones", "mesa", "estudiante"].find((c) => p.includes(c)) || "";
+}
+/** Botón de la cabecera para pasar entre las pantallas a las que el usuario tiene acceso (solo Operaciones TI). */
+function pintarCambio(clave) {
+  const otras = permitidas().filter((c) => c !== clave);
+  const b = $("#btn-salir");
+  if (!LOGIN) { b.textContent = "Cambiar de rol"; b.dataset.destino = ""; b.classList.remove("oculto"); return; }
+  b.classList.toggle("oculto", otras.length === 0);
+  if (otras.length) { b.textContent = `Ir a ${ROLES[otras[0]].nombre}`; b.dataset.destino = otras[0]; }
 }
 
 function pantallaLogin() {
@@ -76,7 +90,7 @@ function inicio() {
   pintarUsuario();
   $("#app").innerHTML = `
     <section class="ingreso">
-      <span class="chip info">Campaña de matrícula 2027-1 · MVP v4 Alternativa A</span>
+      <span class="chip info">Campaña de matrícula 2027-1 · MVP v4.1 Alternativa A</span>
       <h1>¿Con qué rol ingresas?</h1>
       <p>Cada rol ve su propia pantalla sobre la misma plataforma multinube.</p>
       <div class="roles">
@@ -119,7 +133,6 @@ function pintarUsuario() {
   const s = sesion();
   $("#usuario-actual").classList.toggle("oculto", !LOGIN || !s);
   if (s) $("#usuario-nombre").innerHTML = `${esc(s.nombre)} <span class="chip">${esc(s.grupos.join(", ") || "sin rol")}</span>`;
-  $("#btn-salir").classList.toggle("oculto", LOGIN && !sesion()?.grupos?.includes("operaciones"));
 }
 
 function enrutar() {
@@ -130,19 +143,21 @@ function enrutar() {
   if (!rol) {
     const destino = rolInicial();
     if (destino) { location.hash = destino; return; }
+    if (LOGIN) { toast("Tu usuario no tiene un rol asignado: contacta a Operaciones TI", "error"); cerrarSesion(); return pantallaLogin(); }
     return inicio();
   }
   if (!puedeEntrar(clave)) { toast("Tu rol no tiene acceso a esa pantalla", "error"); location.hash = rolInicial(); return; }
   pintarUsuario();
   $("#rol-actual").classList.remove("oculto");
   $("#rol-nombre").textContent = rol.nombre;
+  pintarCambio(clave);
   $("#app").innerHTML = "";
   desmontar = rol.montar($("#app"), arg ? decodeURIComponent(arg) : undefined) || null;
   window.scrollTo(0, 0);
 }
 
 if (DEMO) $("#demo-banda").classList.remove("oculto");
-$("#btn-salir").addEventListener("click", () => { location.hash = ""; });
+$("#btn-salir").addEventListener("click", (e) => { location.hash = e.currentTarget.dataset.destino || ""; });
 $("#ir-inicio").addEventListener("click", () => { location.hash = rolInicial(); });
 $("#btn-cerrar").addEventListener("click", () => { cerrarSesion(); location.hash = ""; enrutar(); });
 window.addEventListener("sesion-vencida", () => { toast("Tu sesión venció: vuelve a ingresar", "error"); enrutar(); });
