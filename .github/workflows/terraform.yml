@@ -215,6 +215,7 @@ jobs:
           {
             echo "app=$(terraform output -raw azure_function_app)"
             echo "plan=$(terraform output -raw azure_plan_funciones)"
+            echo "rg=$(terraform output -raw azure_resource_group)"
             echo "api_url=$(terraform output -raw api_url)"
             echo "pagos_url=$(terraform output -raw pagos_url)"
           } >> "$GITHUB_OUTPUT"
@@ -246,6 +247,11 @@ jobs:
         with:
           app-name: ${{ steps.salidas.outputs.app }}
           package: servicios/pagos-azure
+      # En Flex, tras publicar código nuevo los disparadores de Service Bus y del temporizador
+      # (outboxRelay) a veces no arrancan: sin reinicio las boletas nunca llegan a AWS (VENCIDA).
+      - name: Reiniciar la Function App (arranca los disparadores)
+        if: steps.salidas.outputs.plan == 'flex'
+        run: az functionapp restart -g "${{ steps.salidas.outputs.rg }}" -n "${{ steps.salidas.outputs.app }}" && sleep 30
       - name: Esperar a que la función responda
         run: |
           for i in $(seq 1 36); do
