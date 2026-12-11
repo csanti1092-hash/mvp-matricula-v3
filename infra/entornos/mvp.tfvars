@@ -26,7 +26,7 @@ habilitar_registro_esquemas = false
 habilitar_pitr = false
 
 # AWS Budgets sí está permitido: con un correo se crea el presupuesto con alerta al 80%.
-email_alertas           = ""
+email_alertas           = "csantiagouba2026@gmail.com"
 presupuesto_mensual_usd = 20
 
 # FinOps: la concurrencia aprovisionada cuesta ~US$43/mes; solo durante la campaña.
